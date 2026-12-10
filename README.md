@@ -158,6 +158,68 @@ docker compose down                # stop, keep database volume
 docker compose down -v             # stop and delete database volume
 ```
 
+## 6. Build and push Docker images to Amazon ECR from GitHub Actions
+
+The workflow at `.github/workflows/build-test.yml` checks the backend and builds the React frontend on pushes and pull requests to `main`. After those checks pass for a push to `main`, it builds and publishes two images tagged both `latest` and with the commit SHA:
+
+- `<account>.dkr.ecr.<region>.amazonaws.com/shopstack-backend:<tag>`
+- `<account>.dkr.ecr.<region>.amazonaws.com/shopstack-frontend:<tag>`
+
+Set up AWS access with GitHub OIDC so no permanent AWS access keys are stored in GitHub:
+
+1. In AWS ECR, create private repositories named `shopstack-backend` and `shopstack-frontend` in your chosen region.
+2. In AWS IAM, create (or reuse) an OpenID Connect provider with URL `https://token.actions.githubusercontent.com` and audience `sts.amazonaws.com`.
+3. Create an IAM role whose trust policy allows `sts:AssumeRoleWithWebIdentity` from that provider, restricted to this repository's `main` branch. Replace `<AWS_ACCOUNT_ID>` below with your 12-digit AWS account ID:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": { "Federated": "arn:aws:iam::<AWS_ACCOUNT_ID>:oidc-provider/token.actions.githubusercontent.com" },
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {
+         "StringEquals": {
+           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+           "token.actions.githubusercontent.com:sub": "repo:hariprasathdk/e-comm:ref:refs/heads/main"
+         }
+       }
+     }]
+   }
+   ```
+
+4. Attach this permissions policy to the role. Replace `<AWS_ACCOUNT_ID>` and `<AWS_REGION>`:
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       { "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*" },
+       {
+         "Effect": "Allow",
+         "Action": ["ecr:BatchCheckLayerAvailability", "ecr:BatchGetImage", "ecr:CompleteLayerUpload", "ecr:InitiateLayerUpload", "ecr:PutImage", "ecr:UploadLayerPart"],
+         "Resource": [
+           "arn:aws:ecr:<AWS_REGION>:<AWS_ACCOUNT_ID>:repository/shopstack-backend",
+           "arn:aws:ecr:<AWS_REGION>:<AWS_ACCOUNT_ID>:repository/shopstack-frontend"
+         ]
+       }
+     ]
+   }
+   ```
+
+5. In the GitHub repository, open **Settings → Secrets and variables → Actions → Variables** and add:
+
+   | Variable | Example value |
+   |---|---|
+   | `AWS_REGION` | `ap-south-1` (use the region where you created ECR) |
+   | `AWS_ROLE_ARN` | `arn:aws:iam::<AWS_ACCOUNT_ID>:role/<YOUR_GITHUB_ECR_ROLE>` |
+   | `ECR_BACKEND_REPOSITORY` | `shopstack-backend` |
+   | `ECR_FRONTEND_REPOSITORY` | `shopstack-frontend` |
+
+6. Commit and push the workflow to `main`. Check the run under the repository's **Actions** tab. The images appear in ECR only after both checks pass. The workflow builds for the default GitHub runner architecture (Linux AMD64); configure a multi-platform build if your EC2 instance is ARM-based.
+
+The workflow publishes images; it does not deploy or restart the EC2 application. See Docker's [ECR push permissions guide](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-push-iam.html) and AWS's [GitHub OIDC action guidance](https://github.com/aws-actions/configure-aws-credentials#oidc-configuration) when creating the provider and role.
+
 ## Security and production notes
 
 - Replace every example secret before launching. Never commit `.env`.
